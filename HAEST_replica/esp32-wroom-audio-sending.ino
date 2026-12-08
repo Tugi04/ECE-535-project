@@ -11,7 +11,7 @@ const uint16_t UDP_PORT = 5000;
 #define BOARD_ID 2                            // 0 = nRF52 DK, 1 = SparkFun ESP32, 2 = ESP32 WROOM
 // ----------------------------------------------
 
-// SparkFun IoT RedBoard ESP32 I2S pins
+// ESP32 wroom pins
 #define I2S_BCLK 18
 #define I2S_WSEL 19
 #define I2S_DOUT 21
@@ -28,6 +28,31 @@ struct __attribute__((packed)) HaestUdpPkt {
   uint64_t timestamp_us;
   int32_t  samples[SAMPLES_PER_PKT];
 };
+
+#define PPS_IN_PIN  4
+#define PPS_OUT_PIN 26   // Only driven when BOARD_ID == 1
+#define PPS_MAGIC   0xEE
+
+struct __attribute__((packed)) PpsUdpPkt {
+  uint8_t  magic;        // 0xEE
+  uint8_t  board_id;
+  uint32_t seq;
+  uint64_t timestamp_us;
+};
+
+portMUX_TYPE ppsMux = portMUX_INITIALIZER_UNLOCKED;
+volatile uint64_t pps_ts_us = 0;
+volatile uint32_t pps_seq   = 0;
+volatile bool     pps_flag  = false;
+
+void IRAM_ATTR onPpsRising() {
+  uint64_t now = (uint64_t)esp_timer_get_time();  // ISR-safe on ESP32
+  portENTER_CRITICAL_ISR(&ppsMux);
+  pps_ts_us = now;
+  pps_seq++;
+  pps_flag = true;
+  portEXIT_CRITICAL_ISR(&ppsMux);
+}
 
 WiFiUDP udp;
 static int32_t dma_buffer[FRAMES_PER_BLOCK];
@@ -77,6 +102,14 @@ void setup() {
 
   pkt.board_id = BOARD_ID;
   Serial.printf("Streaming Board %d (265-byte UDP packets) to port %u...\n", BOARD_ID, UDP_PORT);
+  
+    pinMode(PPS_IN_PIN, INPUT_PULLDOWN);
+  attachInterrupt(digitalPinToInterrupt(PPS_IN_PIN), onPpsRising, RISING);
+
+#if BOARD_ID == 1
+  pinMode(PPS_OUT_PIN, OUTPUT);
+  digitalWrite(PPS_OUT_PIN, LOW);
+#endif
 }
 
 void loop() {
@@ -106,4 +139,35 @@ void loop() {
   udp.beginPacket(LAPTOP_IP, UDP_PORT);
   udp.write((const uint8_t*)&pkt, sizeof(pkt));
   udp.endPacket();
+  
+    // Generate a clean ~1 Hz pulse on Board 1 (every 31 blocks = 992 ms; 32 ms HIGH)
+#if BOARD_ID == 1
+  static uint32_t pps_tick = 0;
+  pps_tick++;
+  if (pps_tick % 31 == 0) {
+    digitalWrite(PPS_OUT_PIN, HIGH);
+  } else if (pps_tick % 31 == 1) {
+    digitalWrite(PPS_OUT_PIN, LOW);
+  }
+#endif
+
+  // If a PPS rising edge occurred, ship the 14-byte ground-truth packet
+  bool has_pps = false;
+  PpsUdpPkt pps_pkt;
+  portENTER_CRITICAL(&ppsMux);
+  if (pps_flag) {
+    pps_pkt.magic        = PPS_MAGIC;
+    pps_pkt.board_id     = BOARD_ID;
+    pps_pkt.seq          = pps_seq;
+    pps_pkt.timestamp_us = pps_ts_us;
+    pps_flag             = false;
+    has_pps              = true;
+  }
+  portEXIT_CRITICAL(&ppsMux);
+
+  if (has_pps) {
+    udp.beginPacket(LAPTOP_IP, UDP_PORT);
+    udp.write((const uint8_t*)&pps_pkt, sizeof(pps_pkt));
+    udp.endPacket();
+  }
 }

@@ -14,21 +14,26 @@ UDP_IP = "0.0.0.0"
 UDP_PORT = 5000
 BOARD_A = 1                 # SparkFun ESP32
 BOARD_B = 2                 # ESP32-WROOM
-DURATION_SEC = 150          # 2.5 minutes
+DURATION_SEC = 450          # 7.5 minutes
 SAMPLE_RATE = 2000
 SAMPLE_PERIOD_US = 500
 
 FMT = "<BQ64i"
-PKT_SIZE = struct.calcsize(FMT)
+PKT_SIZE = struct.calcsize(FMT)     # 265 bytes (audio block)
+
+PPS_FMT = "<BBIQ"
+PPS_SIZE = struct.calcsize(PPS_FMT) # 14 bytes (ground-truth PPS edge)
+PPS_MAGIC = 0xEE
 
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)  # 1 MB buffer to prevent bursts dropping UDP packets
 sock.bind((UDP_IP, UDP_PORT))
 sock.settimeout(2.0)
 
 boards = {
-    BOARD_A: {"samples": [], "dev_ts": [], "gw_ts": []},
-    BOARD_B: {"samples": [], "dev_ts": [], "gw_ts": []},
+    BOARD_A: {"samples": [], "dev_ts": [], "gw_ts": [], "pps_dev": [], "pps_gw": []},
+    BOARD_B: {"samples": [], "dev_ts": [], "gw_ts": [], "pps_dev": [], "pps_gw": []},
 }
 
 print(f"Recording Board {BOARD_A} & Board {BOARD_B} for {DURATION_SEC}s... Clap every 5-10s.")
@@ -40,10 +45,18 @@ try:
             data, _ = sock.recvfrom(1024)
         except socket.timeout:
             continue
+        gw_rx_us = time.monotonic_ns() // 1000
+
+        if len(data) == PPS_SIZE:
+            magic, bid, _seq, pps_ts = struct.unpack(PPS_FMT, data)
+            if magic == PPS_MAGIC and bid in boards:
+                boards[bid]["pps_dev"].append(pps_ts)
+                boards[bid]["pps_gw"].append(gw_rx_us)
+            continue
+
         if len(data) != PKT_SIZE:
             continue
 
-        gw_rx_us = time.monotonic_ns() // 1000
         unpacked = struct.unpack(FMT, data)
         bid = unpacked[0]
         if bid not in boards:
@@ -62,8 +75,10 @@ try:
         if bid == BOARD_A and len(boards[BOARD_A]["samples"]) % 6400 == 0:
             elapsed = time.monotonic() - start
             print(
-                f"  {elapsed:5.1f}s | Board {BOARD_A}: {len(boards[BOARD_A]['samples'])} samples "
-                f"| Board {BOARD_B}: {len(boards[BOARD_B]['samples'])} samples"
+                f"  {elapsed:5.1f}s | Board {BOARD_A}: {len(boards[BOARD_A]['samples'])} samp "
+                f"({len(boards[BOARD_A]['pps_dev'])} PPS) "
+                f"| Board {BOARD_B}: {len(boards[BOARD_B]['samples'])} samp "
+                f"({len(boards[BOARD_B]['pps_dev'])} PPS)"
             )
 except KeyboardInterrupt:
     print("\nStopped early.")
@@ -79,11 +94,18 @@ np.savez(
     a_samples=np.array(boards[BOARD_A]["samples"], dtype=np.int32),
     a_dev_ts=np.array(boards[BOARD_A]["dev_ts"], dtype=np.uint64),
     a_gw_ts=np.array(boards[BOARD_A]["gw_ts"], dtype=np.uint64),
+    a_pps_dev=np.array(boards[BOARD_A]["pps_dev"], dtype=np.uint64),
+    a_pps_gw=np.array(boards[BOARD_A]["pps_gw"], dtype=np.uint64),
     b_samples=np.array(boards[BOARD_B]["samples"], dtype=np.int32),
     b_dev_ts=np.array(boards[BOARD_B]["dev_ts"], dtype=np.uint64),
     b_gw_ts=np.array(boards[BOARD_B]["gw_ts"], dtype=np.uint64),
+    b_pps_dev=np.array(boards[BOARD_B]["pps_dev"], dtype=np.uint64),
+    b_pps_gw=np.array(boards[BOARD_B]["pps_gw"], dtype=np.uint64),
     board_a_id=BOARD_A,
     board_b_id=BOARD_B,
     sample_rate=SAMPLE_RATE,
 )
-print(f"Saved {OUT_PATH}")
+print(
+    f"Saved {OUT_PATH} | PPS pulses: Board {BOARD_A}={len(boards[BOARD_A]['pps_dev'])}, "
+    f"Board {BOARD_B}={len(boards[BOARD_B]['pps_dev'])}"
+)

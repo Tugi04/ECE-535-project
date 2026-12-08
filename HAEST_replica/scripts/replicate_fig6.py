@@ -12,13 +12,15 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 OUTPUTS_DIR = os.path.join(BASE_DIR, "outputs")
 os.makedirs(OUTPUTS_DIR, exist_ok=True)
 
-N_W = 400
+N_W = 100               # 50 ms at 2 kHz (matches HAEST's 54 ms window at 44.1 kHz)
 TRAIN_STRIDE = 16
-EPOCHS = 60
-BATCH_SIZE = 256
-LR = 1e-4
+EPOCHS = 40
+BATCH_SIZE = 512
+LR = 3e-4
 TEST_SLICE_SEC = 60
-MAD_K = 4.5
+MAD_K = 8.0             # Rejects noise-floor blips while keeping all real acoustic events
+SAVGOL_WIN = 101        # Paper footnote 2 (matches N_W=100 without multi-bump plateau)
+SAVGOL_POLY = 7
 BOARD_LABELS = {0: "nRF52 DK", 1: "SparkFun ESP32", 2: "ESP32-WROOM"}
 
 # --- 1. Load & Normalize Both Streams to [-1, 1] ---
@@ -133,10 +135,10 @@ def detect_events(audio, dev_ts_us, plot_t_axis):
     fnorm = np.linalg.norm(f, axis=1)
     d_raw = diff / (np.sqrt(fnorm[1:] * fnorm[:-1]) + 1e-8)
 
-    d_smooth = savgol_filter(d_raw, window_length=101, polyorder=7)
+    d_smooth = savgol_filter(d_raw, window_length=SAVGOL_WIN, polyorder=SAVGOL_POLY)
     final_scores = np.gradient(d_smooth)
-    final_scores[:50] = 0.0
-    final_scores[-50:] = 0.0
+    final_scores[:SAVGOL_WIN] = 0.0
+    final_scores[-SAVGOL_WIN:] = 0.0
 
     t_sc = plot_t_axis[N_W : N_W + len(d_raw)]
     dev_sc_us = dev_ts_us[N_W : N_W + len(d_raw)]
@@ -144,8 +146,8 @@ def detect_events(audio, dev_ts_us, plot_t_axis):
     raw_thresh   = mad_threshold(d_raw, MAD_K)
     final_thresh = mad_threshold(final_scores, MAD_K)
 
-    raw_peaks, _   = find_peaks(d_raw, height=raw_thresh, distance=int(0.3 * fs))
-    final_peaks, _ = find_peaks(final_scores, height=final_thresh, distance=int(0.3 * fs))
+    raw_peaks, _   = find_peaks(d_raw, height=raw_thresh, distance=int(0.4 * fs))
+    final_peaks, _ = find_peaks(final_scores, height=final_thresh, distance=int(0.4 * fs))
 
     return t_sc, dev_sc_us, d_raw, final_scores, raw_peaks, final_peaks
 
