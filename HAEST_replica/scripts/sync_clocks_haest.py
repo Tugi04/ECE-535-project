@@ -384,18 +384,19 @@ def run_and_plot_mode(
         ax2.legend(loc="best", fontsize=LEGEND_FONTSIZE + 0.5, framealpha=LEGEND_FRAMEALPHA)
 
         if hist_path is not None:
-            fig_h, ax_h = plt.subplots(figsize=(8.5, 4))
+            fig_h, ax_h = plt.subplots(figsize=(8.0, 4.0))
             ax_h.hist(gt["abs_err_us"] / 1000.0, bins=25, edgecolor="black", alpha=0.8)
             ax_h.set_title(
-                f"HAEST Sync Error Distribution — {mode_title} ({label_a} vs {label_b})\n"
+                f"Sync Error Distribution — {mode_title}\n"
                 f"Mean = {np.mean(gt['abs_err_us']) / 1000:.2f} ms, Median = {np.median(gt['abs_err_us']) / 1000:.2f} ms, "
-                f"Std = {np.std(gt['abs_err_us']) / 1000:.2f} ms | Drift Err = {signed_drift_err:+.2f} ppm"
+                f"Std = {np.std(gt['abs_err_us']) / 1000:.2f} ms | Drift Err = {signed_drift_err:+.2f} ppm",
+                fontsize=10.5,
             )
             ax_h.set_xlabel("Absolute Synchronization Error (ms)")
             ax_h.set_ylabel("Count (PPS Edges)")
             ax_h.grid(True, alpha=0.3)
             fig_h.tight_layout()
-            fig_h.savefig(hist_path, dpi=150)
+            fig_h.savefig(hist_path, dpi=150, bbox_inches="tight")
             print(f"  Saved GT error histogram to {hist_path}")
     elif all_resid_us:
         resid_cat = np.concatenate(all_resid_us)
